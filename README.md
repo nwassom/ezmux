@@ -20,7 +20,7 @@ go build -o bin/ezmux ./cmd/ezmux
 tmux display-popup -E -w 85% -h 80% -T ezmux "$PWD/bin/ezmux"
 ```
 
-The popup controls are `h/l` or left/right for sessions, `j/k` or up/down for windows, `0-9` for a tmux window index, `Enter` to switch, and `Esc`/`q` to close.
+The popup controls are `h/l` or left/right for sessions, `j/k` or up/down for windows, `0-9` for a tmux window index, and `Enter` to switch. Press `m` to move a window, use `j/k` to choose its position, then press `Enter` to place it or `Esc` to cancel. You can also drag a window and release it at its new position. Hover a session to select it or a window to preview it; click a window to switch. Press `,` to rename the selected window or `$` to rename the selected session; the name field starts empty. Press `Enter` to save or `Esc` to cancel. Press `Esc`/`q` to close.
 
 ## Key Binding
 
@@ -35,4 +35,4 @@ This does not modify `~/.tmux.conf`. For TPM later, the same script can be sourc
 
 ## Limitations
 
-This POC does not create or delete sessions/windows, support mouse clicks, or provide configuration or TPM installation automation. Capture output depends on tmux's ANSI output and is intentionally limited to the last 100 lines.
+This POC does not create or delete sessions/windows or provide configuration or TPM installation automation. Capture output depends on tmux's ANSI output and is intentionally limited to the last 100 lines.

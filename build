@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")"
+go build -o bin/ezmux ./cmd/ezmux
+if tmux display-message -p '#{version}' >/dev/null 2>&1; then
+	bash ./ezmux.tmux
+fi

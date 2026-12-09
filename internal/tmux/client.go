@@ -36,39 +36,29 @@ type PanePreview struct {
 }
 type Client struct{}
 
-func (Client) ResizePopup() error {
-	if os.Getenv("EZMUX_POPUP") != "1" {
+func (Client) ResizeFloatingPane() error {
+	if os.Getenv("EZMUX_FLOATING") != "1" {
 		return nil
 	}
 	paneID := os.Getenv("TMUX_PANE")
 	if paneID == "" {
 		return nil
 	}
-	out, err := run("display-message", "-p", "-t", paneID, "#{pane_width} #{pane_height} #{window_width} #{window_height}")
+	out, err := run("display-message", "-p", "-t", paneID, "#{pane_width} #{pane_height} #{pane_left} #{pane_top} #{window_width} #{window_height}")
 	if err != nil {
 		return err
 	}
-	fields := strings.Fields(out)
-	if len(fields) != 4 {
-		return fmt.Errorf("unexpected popup dimensions: %q", out)
+	var paneWidth, paneHeight, paneLeft, paneTop, windowWidth, windowHeight int
+	if _, err := fmt.Sscanf(out, "%d %d %d %d %d %d", &paneWidth, &paneHeight, &paneLeft, &paneTop, &windowWidth, &windowHeight); err != nil {
+		return fmt.Errorf("unexpected floating pane dimensions: %q", out)
 	}
-	dimensions := [4]int{}
-	for i, field := range fields {
-		dimensions[i], err = strconv.Atoi(field)
-		if err != nil {
-			return err
-		}
-	}
-	width, height := popupSize(dimensions[2], dimensions[3])
-	if dimensions[0] == width && dimensions[1] == height {
+	width, height := max(1, windowWidth*85/100-2), max(1, windowHeight*80/100-2)
+	left, top := (windowWidth-width)/2, (windowHeight-height)/2
+	if paneWidth == width && paneHeight == height && paneLeft == left && paneTop == top {
 		return nil
 	}
-	_, err = run("resize-pane", "-t", paneID, "-x", strconv.Itoa(width), "-y", strconv.Itoa(height))
+	_, err = run("resize-pane", "-t", paneID, "-x", "85%", "-y", "80%", ";", "move-pane", "-s", paneID, "-P", "centre")
 	return err
-}
-
-func popupSize(width, height int) (int, int) {
-	return max(1, width*85/100), max(1, height*80/100)
 }
 
 func (Client) Sessions() ([]Session, error) {
@@ -129,6 +119,44 @@ func (Client) Capture(window Window) ([]PanePreview, error) {
 func (Client) Switch(session Session, window Window) error {
 	_, err := run("switch-client", "-t", session.ID+":"+window.ID)
 	return err
+}
+
+func (Client) RenameWindow(windowID, name string) error {
+	_, err := run("rename-window", "-t", windowID, name)
+	return err
+}
+
+func (Client) RenameSession(sessionID, name string) error {
+	_, err := run("rename-session", "-t", sessionID, name)
+	return err
+}
+
+func (Client) MoveWindow(session Session, windows []Window, from, to int) error {
+	if from < 0 || from >= len(windows) || to < 0 || to >= len(windows) {
+		return fmt.Errorf("window move out of range: %d to %d", from, to)
+	}
+	for _, pair := range windowSwapSteps(windows, from, to) {
+		_, err := run("swap-window", "-d", "-s", session.ID+":"+pair[0], "-t", session.ID+":"+pair[1])
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func windowSwapSteps(windows []Window, from, to int) [][2]string {
+	if from < 0 || from >= len(windows) || to < 0 || to >= len(windows) || from == to {
+		return nil
+	}
+	steps := make([][2]string, 0, len(windows)-1)
+	step := 1
+	if from > to {
+		step = -1
+	}
+	for i := from + step; i != to+step; i += step {
+		steps = append(steps, [2]string{windows[from].ID, windows[i].ID})
+	}
+	return steps
 }
 
 func windows(sessionID string) ([]Window, error) {

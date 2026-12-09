@@ -88,6 +88,18 @@ func TestWindowNamesAlignAcrossSelectedRows(t *testing.T) {
 	}
 }
 
+func TestRenameEditorUsesPreviewPanel(t *testing.T) {
+	m := Model{
+		width: 80, height: 20,
+		renameTarget: renameWindow, renameValue: "new name",
+		sessions: []tmux.Session{{Name: "work", Windows: []tmux.Window{{Index: 0, Name: "shell"}}}},
+	}
+	lines := strings.Split(m.View().Content, "\n")
+	if !strings.Contains(lines[6], "RENAME WINDOW") || !strings.Contains(m.View().Content, "New Name: new name") || !strings.Contains(lines[18], "Enter save") {
+		t.Fatalf("rename prompt is not visible in the preview panel: %q", m.View().Content)
+	}
+}
+
 func TestVisibleWindowRangeCentersAndScrolls(t *testing.T) {
 	start, end := visibleWindowRange(10, 5, 4)
 	if start != 3 || end != 7 {

@@ -32,10 +32,20 @@ func (m Model) View() tea.View {
 	}
 
 	start, end, windowOffset, windowRows := m.windowViewport()
-	previewRows := max(1, height-windowRows-6)
-	windows := m.windows()
+	previewRows := max(1, height-windowRows-7)
+	windows := m.displayWindows()
 
 	heading := fmt.Sprintf("WINDOWS — %s (%d)", m.selectedSessionName(), len(windows))
+	if m.moveMode {
+		heading = fmt.Sprintf("MOVE %s · j/k place · Enter drop · Esc cancel", m.movingWindowName())
+		if m.mouseDown {
+			heading = fmt.Sprintf("DRAG %s · release to place · Esc cancel", m.movingWindowName())
+		}
+	} else if m.moveAnimating {
+		heading = fmt.Sprintf("MOVING %s…", m.movingWindowName())
+	} else if m.moveErr != "" {
+		heading = "MOVE FAILED — " + m.moveErr
+	}
 	if start > 0 {
 		heading += " ↑"
 	}
@@ -52,13 +62,29 @@ func (m Model) View() tea.View {
 		index := start + row - windowOffset
 		if index >= start && index < end {
 			window := windows[index]
-			windowLine = fmt.Sprintf("%s %-3d  %s", marker(index == m.windowCursor), window.Index, window.Name)
+			cursor := m.windowCursor
+			if m.moveMode {
+				cursor = m.moveFrom
+			} else if m.moveAnimating {
+				cursor = m.moveFrame
+			}
+			windowMarker := marker(index == cursor)
+			if (m.moveMode || m.moveAnimating) && index == cursor {
+				windowMarker = "↕"
+			} else if m.moveMode && index == m.moveTo {
+				if m.moveFrom < m.moveTo {
+					windowMarker = "↓"
+				} else if m.moveFrom > m.moveTo {
+					windowMarker = "↑"
+				}
+			}
+			windowLine = fmt.Sprintf("%s %-3d  %s", windowMarker, window.Index, window.Name)
 			if window.Active {
 				windowLine += dim.Render("  active")
 			}
 			windowLine = ansi.Truncate(windowLine, windowWidth, "…")
 			windowLine += strings.Repeat(" ", max(0, windowWidth-lipgloss.Width(windowLine)))
-			if index == m.windowCursor {
+			if index == cursor {
 				windowLine = selected.Render(windowLine)
 			}
 		} else if len(windows) == 0 && row == windowRows/2 {
@@ -70,11 +96,30 @@ func (m Model) View() tea.View {
 	panelWidth := max(20, width-8)
 	innerWidth := panelWidth - 4
 	lines = append(lines, center(panelBorder.Render("╭"+strings.Repeat("─", panelWidth-2)+"╮"), width))
-	for _, line := range renderPaneLayout(m.preview, m.previewErr, previewRows, innerWidth) {
+	previewLines := renderPaneLayout(m.preview, m.previewErr, previewRows, innerWidth)
+	if m.renameTarget != renameNone {
+		previewLines = renderRenameEditor(m.renameValue, m.renameErr, previewRows, innerWidth)
+	}
+	for _, line := range previewLines {
 		lines = append(lines, center(frameLine(line, panelWidth), width))
 	}
 	lines = append(lines, center(panelBorder.Render("╰"+strings.Repeat("─", panelWidth-2)+"╯"), width))
-	lines = append(lines, center(ansi.Truncate(muted.Render("h/l sessions · j/k windows · enter switch · mouse hover/click · esc quit"), width, "…"), width))
+	if m.moveMode {
+		instruction := "j/k destination · Enter move · Esc cancel"
+		if m.mouseDown {
+			instruction = "Release to place · Esc cancel"
+		}
+		lines = append(lines, center(muted.Render(instruction), width), "")
+	} else if m.moveAnimating {
+		lines = append(lines, center(muted.Render("Moving window…"), width), "")
+	} else if m.renameTarget != renameNone {
+		lines = append(lines, center(muted.Render("Enter save · Esc cancel"), width), "")
+	} else {
+		lines = append(lines,
+			center(muted.Render("←/→ sessions   ↑/↓ windows   Enter switch"), width),
+			center(muted.Render("m move   , rename window   $ rename session   Esc quit"), width),
+		)
+	}
 
 	view := tea.NewView(fillBackground(strings.Join(lines, "\n"), width, background))
 	view.BackgroundColor = background
@@ -141,8 +186,14 @@ func (m Model) windowAt(y int) int {
 
 func (m Model) windowViewport() (start, end, offset, rows int) {
 	rows = min(10, max(1, (max(8, m.height)-8)/3))
-	windows := m.windows()
-	start, end = visibleWindowRange(len(windows), m.windowCursor, rows)
+	windows := m.displayWindows()
+	cursor := m.windowCursor
+	if m.moveMode {
+		cursor = m.moveTo
+	} else if m.moveAnimating {
+		cursor = m.moveFrame
+	}
+	start, end = visibleWindowRange(len(windows), cursor, rows)
 	if m.windowScrollFrozen {
 		start = min(max(0, m.windowScrollStart), max(0, len(windows)-rows))
 		end = min(len(windows), start+rows)
@@ -151,12 +202,60 @@ func (m Model) windowViewport() (start, end, offset, rows int) {
 	return
 }
 
+func (m Model) displayWindows() []tmux.Window {
+	if !m.moveAnimating {
+		return m.windows()
+	}
+	return reorderWindows(m.moveWindows, m.moveFrom, m.moveFrame)
+}
+
+func (m Model) movingWindowName() string {
+	if m.moveFrom >= 0 && m.moveFrom < len(m.moveWindows) {
+		return m.moveWindows[m.moveFrom].Name
+	}
+	return "window"
+}
+
+func reorderWindows(windows []tmux.Window, from, to int) []tmux.Window {
+	if from < 0 || from >= len(windows) || to < 0 || to >= len(windows) {
+		return windows
+	}
+	result := append([]tmux.Window(nil), windows...)
+	window := result[from]
+	if from < to {
+		copy(result[from:to], result[from+1:to+1])
+	} else if from > to {
+		copy(result[to+1:from+1], result[to:from])
+	}
+	result[to] = window
+	return result
+}
+
 func (m Model) previewTitle() string {
+	if m.renameTarget == renameWindow {
+		return "RENAME WINDOW"
+	}
+	if m.renameTarget == renameSession {
+		return "RENAME SESSION"
+	}
 	_, window, ok := m.selection()
 	if !ok {
 		return "PREVIEW"
 	}
 	return "PREVIEW — " + window.Name
+}
+
+func renderRenameEditor(value, err string, height, width int) []string {
+	lines := make([]string, height)
+	if height == 0 {
+		return lines
+	}
+	row := height / 2
+	lines[row] = center(accent.Render(clip("New Name: "+value+"▏", width)), width)
+	if err != "" && row+1 < height {
+		lines[row+1] = center(muted.Render(clip(err, width)), width)
+	}
+	return lines
 }
 
 func (m Model) selectedSessionName() string {
