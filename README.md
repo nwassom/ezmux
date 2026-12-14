@@ -1,38 +1,67 @@
 # ezmux
 
-ezmux is a small tmux popup navigator for macOS and Linux. It shows sessions, their windows, and a live read-only capture of the selected window's active pane.
+ezmux is a tmux navigator for macOS and Linux. It previews sessions and windows, and can create, rename, move, or delete them without leaving the popup.
 
-## Local POC
+## Install with TPM
 
-Requirements: Go 1.26 or newer and tmux 3.x. Run these commands from the repository:
+Add ezmux to `~/.tmux.conf`:
+
+```tmux
+set -g @plugin 'nwassom/ezmux'
+```
+
+Keep TPM's initialization line at the bottom of the config. Reload tmux, then press `prefix+I` to install ezmux. TPM loads the plugin script, which downloads and verifies the matching release binary. It supports Linux and macOS on `amd64` and `arm64`; `curl` or `wget` and `sha256sum` or `shasum` are required.
+
+The default launch key is `prefix+w`, replacing tmux's built-in window chooser. Set `@ezmux-key` before TPM's initialization line to choose another key. The plugin checks for a newer release at most once every 24 hours when its script is loaded. It replaces the binary only after checksum verification; if the network is unavailable, the installed binary remains usable and the check retries the next day.
+
+Optional tmux settings:
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `@ezmux-key` | `w` | Prefix key that opens ezmux |
+| `@ezmux-hints` | on | Set to `off` to hide shortcut/workflow guidance; choices, names, errors, and deletion warnings remain visible |
+| `@ezmux-background` | `#1e1e2e` | Popup background |
+| `@ezmux-accent` | `#89dceb` | Accent and shortcut-key color |
+| `@ezmux-selection-bg` | `#313244` | Selected-row background |
+| `@ezmux-selection-fg` | `#cdd6f4` | Selected-row text color |
+| `@ezmux-popup-width` | `85%` | Popup/floating pane width |
+| `@ezmux-popup-height` | `80%` | Popup/floating pane height |
+
+Sizes accept positive integers or percentages. Invalid values use the defaults. Example:
+
+```tmux
+set -g @ezmux-key 'e'
+set -g @ezmux-hints 'off'
+set -g @ezmux-accent '#89dceb'
+set -g @ezmux-selection-bg '#313244'
+set -g @ezmux-popup-width '90%'
+```
+
+## Controls
+
+On open, ezmux selects the current tmux session and window. The `›` marker is ezmux's preview selection; `ACTIVE` identifies tmux's active window. Horizontal session navigation remembers each session's last highlighted window while the popup stays open.
+
+- `h`/`l` or left/right: select a session; `j`/`k` or up/down: select a window.
+- `Enter`: switch to the selected window; `0`–`9`: select a window by index.
+- `c`, then `w` or `s`: create a window in the current session or a new session; type a name and press `Enter`.
+- `d`, then `w` or `s`: choose a window or session to delete; review the warning and press `Enter` to confirm, or `Esc` to cancel.
+- `m`: move the selected window; use `j`/`k` and `Enter`, or drag it with the mouse.
+- `w`/`s`: rename the selected window/session; `Enter` saves and `Esc` cancels.
+- Hover a session/window to preview it; click a window to switch. `q` or `Esc` closes the popup.
+
+Deleting a session closes all its windows. Deleting its last window also ends the session. If a window is linked to multiple sessions, deleting it removes only its link from the selected session. Pane capture is read-only and limited to the last 100 lines.
+
+## Build from source
+
+Requires Go 1.26 or newer. From the repository:
 
 ```sh
 go build -o bin/ezmux ./cmd/ezmux
 ./bin/ezmux
 ```
 
-The standalone command expects to run inside tmux. Close it with `q` or `Esc`.
+ezmux requires tmux 3.2 or newer. On tmux 3.8+, it opens as a floating pane; older supported versions use a popup.
 
-To test it as a popup without changing your tmux configuration permanently:
+## Release
 
-```sh
-go build -o bin/ezmux ./cmd/ezmux
-tmux display-popup -E -w 85% -h 80% -T ezmux "$PWD/bin/ezmux"
-```
-
-The popup controls are `h/l` or left/right for sessions, `j/k` or up/down for windows, `0-9` for a tmux window index, and `Enter` to switch. Press `m` to move a window, use `j/k` to choose its position, then press `Enter` to place it or `Esc` to cancel. You can also drag a window and release it at its new position. Hover a session to select it or a window to preview it; click a window to switch. Press `,` to rename the selected window or `$` to rename the selected session; the name field starts empty. Press `Enter` to save or `Esc` to cancel. Press `Esc`/`q` to close.
-
-## Key Binding
-
-The repository includes `ezmux.tmux`, which binds prefix+w to the binary relative to the plugin directory. Build the binary first, then source it for the current tmux server:
-
-```sh
-go build -o bin/ezmux ./cmd/ezmux
-bash ./ezmux.tmux
-```
-
-This does not modify `~/.tmux.conf`. For TPM later, the same script can be sourced by the plugin manager.
-
-## Limitations
-
-This POC does not create or delete sessions/windows or provide configuration or TPM installation automation. Capture output depends on tmux's ANSI output and is intentionally limited to the last 100 lines.
+Tag a version such as `v1.0.0`. GitHub Actions runs tests and `go vet` on Linux and macOS, then builds Linux/macOS binaries for amd64/arm64 with SHA-256 checksums and publishes a GitHub release.

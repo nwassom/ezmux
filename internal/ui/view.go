@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"image/color"
+	"os"
 	"sort"
 	"strings"
 
@@ -13,34 +14,102 @@ import (
 )
 
 var (
-	accent      = lipgloss.NewStyle().Foreground(lipgloss.Color("86")).Bold(true)
-	dim         = lipgloss.NewStyle().Foreground(lipgloss.Color("243"))
-	muted       = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
-	selected    = lipgloss.NewStyle().Background(lipgloss.Color("24")).Foreground(lipgloss.Color("255")).Bold(true)
-	panelBorder = lipgloss.NewStyle().Foreground(lipgloss.Color("60"))
+	dim   = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+	muted = lipgloss.NewStyle().Foreground(lipgloss.Color("250"))
 )
 
+type viewTheme struct {
+	background  string
+	accent      string
+	selectionBG string
+	selectionFG string
+	hintsOff    bool
+}
+
+type viewStyles struct {
+	accent, selected, panelBorder, keycap, label, active, error lipgloss.Style
+}
+
+func loadViewTheme() viewTheme {
+	return viewTheme{
+		background:  envOr("EZMUX_BACKGROUND", "#1e1e2e"),
+		accent:      envOr("EZMUX_ACCENT", "#89dceb"),
+		selectionBG: envOr("EZMUX_SELECTION_BG", "#313244"),
+		selectionFG: envOr("EZMUX_SELECTION_FG", "#cdd6f4"),
+		hintsOff:    strings.EqualFold(os.Getenv("EZMUX_HINTS"), "off"),
+	}
+}
+
+func envOr(key, fallback string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return fallback
+}
+
+func (m Model) viewTheme() viewTheme {
+	defaults := viewTheme{background: "#1e1e2e", accent: "#89dceb", selectionBG: "#313244", selectionFG: "#cdd6f4"}
+	if m.theme.background == "" {
+		m.theme.background = defaults.background
+	}
+	if m.theme.accent == "" {
+		m.theme.accent = defaults.accent
+	}
+	if m.theme.selectionBG == "" {
+		m.theme.selectionBG = defaults.selectionBG
+	}
+	if m.theme.selectionFG == "" {
+		m.theme.selectionFG = defaults.selectionFG
+	}
+	return m.theme
+}
+
+func (t viewTheme) styles() viewStyles {
+	return viewStyles{
+		accent:      lipgloss.NewStyle().Foreground(lipgloss.Color(t.accent)).Bold(true),
+		selected:    lipgloss.NewStyle().Background(lipgloss.Color(t.selectionBG)).Foreground(lipgloss.Color(t.selectionFG)).Bold(true),
+		panelBorder: lipgloss.NewStyle().Foreground(lipgloss.Color("60")),
+		keycap:      lipgloss.NewStyle().Background(lipgloss.Color(t.accent)).Foreground(lipgloss.Color(t.background)).Bold(true).Padding(0, 1),
+		label:       lipgloss.NewStyle().Foreground(lipgloss.Color(t.selectionFG)),
+		active:      lipgloss.NewStyle().Foreground(lipgloss.Color(t.accent)).Bold(true),
+		error:       lipgloss.NewStyle().Foreground(lipgloss.Color("203")).Bold(true),
+	}
+}
+
 func (m Model) View() tea.View {
+	theme := m.viewTheme()
+	styles := theme.styles()
 	width := max(32, m.width-2)
 	height := max(8, m.height)
-	background := lipgloss.Color("#1e1e2e")
+	background := lipgloss.Color(theme.background)
 	if m.err != nil && len(m.sessions) == 0 {
-		content := strings.Join([]string{"ezmux", "", m.err.Error(), "", muted.Render("esc/q to close")}, "\n")
+		lines := []string{"ezmux", "", m.err.Error()}
+		if !theme.hintsOff {
+			lines = append(lines, "", muted.Render("esc/q to close"))
+		}
+		content := strings.Join(lines, "\n")
 		view := tea.NewView(fillBackground(content, width, background))
 		view.BackgroundColor = background
 		return view
 	}
 
 	start, end, windowOffset, windowRows := m.windowViewport()
-	previewRows := max(1, height-windowRows-7)
+	footerRows := 0
+	if m.resizeErr != "" {
+		footerRows++
+	}
+	activeMode := m.moveMode || m.moveAnimating || m.deleteTarget != deleteNone || m.deleteMode || m.renameTarget != renameNone || m.createMode
+	if activeMode {
+		footerRows++
+	} else if !theme.hintsOff {
+		footerRows += 3
+	}
+	previewRows := max(1, height-windowRows-5-footerRows)
 	windows := m.displayWindows()
 
 	heading := fmt.Sprintf("WINDOWS — %s (%d)", m.selectedSessionName(), len(windows))
 	if m.moveMode {
-		heading = fmt.Sprintf("MOVE %s · j/k place · Enter drop · Esc cancel", m.movingWindowName())
-		if m.mouseDown {
-			heading = fmt.Sprintf("DRAG %s · release to place · Esc cancel", m.movingWindowName())
-		}
+		heading = "MOVE · " + m.movingWindowName()
 	} else if m.moveAnimating {
 		heading = fmt.Sprintf("MOVING %s…", m.movingWindowName())
 	} else if m.moveErr != "" {
@@ -53,8 +122,8 @@ func (m Model) View() tea.View {
 		heading += " ↓"
 	}
 	lines := []string{
-		center(ansi.Truncate(m.sessionTabs(width), width, "…"), width),
-		center(accent.Render(clip(heading, width)), width),
+		center(ansi.Truncate(m.sessionTabs(width, styles), width, "…"), width),
+		center(styles.accent.Render(clip(heading, width)), width),
 	}
 	windowWidth := min(60, width)
 	for row := 0; row < windowRows; row++ {
@@ -80,44 +149,74 @@ func (m Model) View() tea.View {
 			}
 			windowLine = fmt.Sprintf("%s %-3d  %s", windowMarker, window.Index, window.Name)
 			if window.Active {
-				windowLine += dim.Render("  active")
+				windowLine += styles.active.Render("  ACTIVE")
 			}
 			windowLine = ansi.Truncate(windowLine, windowWidth, "…")
 			windowLine += strings.Repeat(" ", max(0, windowWidth-lipgloss.Width(windowLine)))
 			if index == cursor {
-				windowLine = selected.Render(windowLine)
+				windowLine = styles.selected.Render(windowLine)
 			}
 		} else if len(windows) == 0 && row == windowRows/2 {
 			windowLine = muted.Render("No windows in this session.")
 		}
 		lines = append(lines, center(windowLine, width))
 	}
-	lines = append(lines, center(accent.Render(m.previewTitle()), width))
+	lines = append(lines, center(styles.accent.Render(m.previewTitle()), width))
 	panelWidth := max(20, width-8)
 	innerWidth := panelWidth - 4
-	lines = append(lines, center(panelBorder.Render("╭"+strings.Repeat("─", panelWidth-2)+"╮"), width))
-	previewLines := renderPaneLayout(m.preview, m.previewErr, previewRows, innerWidth)
-	if m.renameTarget != renameNone {
-		previewLines = renderRenameEditor(m.renameValue, m.renameErr, previewRows, innerWidth)
+	lines = append(lines, center(styles.panelBorder.Render("╭"+strings.Repeat("─", panelWidth-2)+"╮"), width))
+	previewLines := renderPaneLayout(m.preview, m.previewErr, previewRows, innerWidth, styles)
+	if m.createMode {
+		previewLines = renderChoiceMenu([][2]string{{"w", "New window in " + m.selectedSessionName()}, {"s", "New session"}}, previewRows, innerWidth, styles)
+	} else if m.deleteMode {
+		previewLines = renderChoiceMenu([][2]string{{"s", "Delete session"}, {"w", "Remove window"}}, previewRows, innerWidth, styles)
+	} else if m.deleteTarget != deleteNone {
+		previewLines = renderDeleteConfirm(m.deleteTarget, m.deleteName, m.deleteLastWindow, m.deleteErr, previewRows, innerWidth, styles)
+	} else if m.renameTarget != renameNone {
+		previewLines = renderRenameEditor(m.renameValue, m.renameErr, previewRows, innerWidth, styles)
 	}
 	for _, line := range previewLines {
-		lines = append(lines, center(frameLine(line, panelWidth), width))
+		lines = append(lines, center(frameLine(line, panelWidth, styles), width))
 	}
-	lines = append(lines, center(panelBorder.Render("╰"+strings.Repeat("─", panelWidth-2)+"╯"), width))
+	lines = append(lines, center(styles.panelBorder.Render("╰"+strings.Repeat("─", panelWidth-2)+"╯"), width))
+	if m.resizeErr != "" {
+		lines = append(lines, center(styles.error.Render(clip("Resize failed: "+m.resizeErr, width)), width))
+	}
 	if m.moveMode {
-		instruction := "j/k destination · Enter move · Esc cancel"
-		if m.mouseDown {
-			instruction = "Release to place · Esc cancel"
+		if !theme.hintsOff {
+			instruction := "j/k destination · Enter place · Esc back"
+			if m.mouseDown {
+				instruction = "Release to place · Esc back"
+			}
+			lines = append(lines, center(muted.Render(instruction), width))
 		}
-		lines = append(lines, center(muted.Render(instruction), width), "")
 	} else if m.moveAnimating {
-		lines = append(lines, center(muted.Render("Moving window…"), width), "")
+		lines = append(lines, center(muted.Render("Moving window…"), width))
+	} else if m.deleteTarget != deleteNone {
+		if m.deleteBusy {
+			lines = append(lines, center(muted.Render("Deleting…"), width))
+		} else if !theme.hintsOff {
+			action := "Enter delete · Esc back"
+			if m.deleteLastWindow {
+				action = "Enter also ends session · Esc back"
+			}
+			lines = append(lines, center(muted.Render(action), width))
+		}
 	} else if m.renameTarget != renameNone {
-		lines = append(lines, center(muted.Render("Enter save · Esc cancel"), width), "")
-	} else {
+		if !theme.hintsOff {
+			action := "Enter save · Esc back"
+			if m.renameTarget == createSession || m.renameTarget == createWindow {
+				action = "Type a name · Enter create · Esc back"
+			}
+			lines = append(lines, center(muted.Render(action), width))
+		}
+	} else if (m.createMode || m.deleteMode) && !theme.hintsOff {
+		lines = append(lines, center(muted.Render("Choose an option · Esc back"), width))
+	} else if !theme.hintsOff {
 		lines = append(lines,
-			center(muted.Render("←/→ sessions   ↑/↓ windows   Enter switch"), width),
-			center(muted.Render("m move   , rename window   $ rename session   Esc quit"), width),
+			center(ansi.Truncate(renderKeyGroup("NAVIGATE", [][2]string{{"←/→", "Sessions"}, {"↑/↓", "Windows"}, {"Enter", "Switch"}}, styles), width, "…"), width),
+			center(ansi.Truncate(renderKeyGroup("ACTIONS", [][2]string{{"c", "Create"}, {"d", "Delete"}, {"m", "Move"}}, styles), width, "…"), width),
+			center(ansi.Truncate(renderKeyGroup("RENAME", [][2]string{{"s", "Session"}, {"w", "Window"}}, styles), width, "…"), width),
 		)
 	}
 
@@ -127,14 +226,14 @@ func (m Model) View() tea.View {
 	return view
 }
 
-func (m Model) sessionTabs(width int) string {
+func (m Model) sessionTabs(width int, styles viewStyles) string {
 	if len(m.sessions) == 0 {
 		return muted.Render("no tmux sessions")
 	}
 	labels := make([]string, 0, len(m.sessions))
 	for i, label := range m.sessionLabels(width) {
 		if i == m.sessionCursor {
-			labels = append(labels, selected.Render(label))
+			labels = append(labels, styles.selected.Render(label))
 		} else {
 			labels = append(labels, muted.Render(label))
 		}
@@ -232,6 +331,24 @@ func reorderWindows(windows []tmux.Window, from, to int) []tmux.Window {
 }
 
 func (m Model) previewTitle() string {
+	if m.createMode {
+		return "CREATE"
+	}
+	if m.deleteMode {
+		return "DELETE"
+	}
+	if m.deleteTarget == deleteWindow {
+		return "DELETE WINDOW"
+	}
+	if m.deleteTarget == deleteSession {
+		return "DELETE SESSION"
+	}
+	if m.renameTarget == createWindow {
+		return "CREATE WINDOW"
+	}
+	if m.renameTarget == createSession {
+		return "CREATE SESSION"
+	}
 	if m.renameTarget == renameWindow {
 		return "RENAME WINDOW"
 	}
@@ -245,15 +362,70 @@ func (m Model) previewTitle() string {
 	return "PREVIEW — " + window.Name
 }
 
-func renderRenameEditor(value, err string, height, width int) []string {
+func renderChoiceMenu(choices [][2]string, height, width int, styles viewStyles) []string {
+	lines := make([]string, height)
+	start := max(0, (height-len(choices)*2)/2)
+	for i, choice := range choices {
+		row := start + i*2
+		if row >= height {
+			break
+		}
+		key := styles.keycap.Render(choice[0])
+		label := styles.label.Render(clip(choice[1], max(0, width-lipgloss.Width(key)-1)))
+		lines[row] = center(key+" "+label, width)
+	}
+	return lines
+}
+
+func renderKeyGroup(title string, hints [][2]string, styles viewStyles) string {
+	parts := []string{muted.Render(title)}
+	for _, hint := range hints {
+		parts = append(parts, styles.keycap.Render(hint[0])+" "+styles.label.Render(hint[1]))
+	}
+	return strings.Join(parts, "   ")
+}
+
+func renderRenameEditor(value, err string, height, width int, styles viewStyles) []string {
 	lines := make([]string, height)
 	if height == 0 {
 		return lines
 	}
 	row := height / 2
-	lines[row] = center(accent.Render(clip("New Name: "+value+"▏", width)), width)
+	lines[row] = center(styles.accent.Render(clip("New Name: "+value+"▏", width)), width)
 	if err != "" && row+1 < height {
 		lines[row+1] = center(muted.Render(clip(err, width)), width)
+	}
+	return lines
+}
+
+func renderDeleteConfirm(target deleteTarget, name string, lastWindow bool, err string, height, width int, styles viewStyles) []string {
+	lines := make([]string, height)
+	if height == 0 {
+		return lines
+	}
+	row := height / 2
+	item := "window"
+	if target == deleteSession {
+		item = "session"
+	}
+	lines[row] = center(styles.accent.Render(clip(fmt.Sprintf("Delete %s %q?", item, name), width)), width)
+	warning := ""
+	if target == deleteSession {
+		warning = "This closes all windows in the session."
+	} else if lastWindow {
+		warning = "This is its last window; confirming also ends the session."
+	}
+	if warning != "" && row+1 < height {
+		lines[row+1] = center(muted.Render(clip(warning, width)), width)
+	}
+	if err != "" {
+		errRow := row + 1
+		if warning != "" {
+			errRow++
+		}
+		if errRow < height {
+			lines[errRow] = center(muted.Render(clip(err, width)), width)
+		}
 	}
 	return lines
 }
@@ -265,7 +437,7 @@ func (m Model) selectedSessionName() string {
 	return m.sessions[m.sessionCursor].Name
 }
 
-func renderPaneLayout(panes []tmux.PanePreview, captureErr error, height, width int) []string {
+func renderPaneLayout(panes []tmux.PanePreview, captureErr error, height, width int, styles viewStyles) []string {
 	if captureErr != nil {
 		return fillLines(muted.Render("Preview unavailable: "+captureErr.Error()), height)
 	}
@@ -306,7 +478,7 @@ func renderPaneLayout(panes []tmux.PanePreview, captureErr error, height, width 
 			}
 			left := visual.bounds.left
 			if priorRight >= 0 && visual.preview.Pane.Left >= priorRight && cursor < width {
-				row.WriteString(panelBorder.Render("│"))
+				row.WriteString(styles.panelBorder.Render("│"))
 				cursor++
 			}
 			if left < cursor {
@@ -326,7 +498,7 @@ func renderPaneLayout(panes []tmux.PanePreview, captureErr error, height, width 
 			if localY == 0 {
 				label := fmt.Sprintf("Pane %d · %s", visual.preview.Pane.Index, visual.preview.Pane.Command)
 				if visual.preview.Pane.Active {
-					text = accent.Render(clip(label, cellWidth))
+					text = styles.accent.Render(clip(label, cellWidth))
 				} else {
 					text = dim.Render(clip(label, cellWidth))
 				}
@@ -374,10 +546,10 @@ func fillLines(first string, height int) []string {
 	return lines
 }
 
-func frameLine(content string, width int) string {
+func frameLine(content string, width int, styles viewStyles) string {
 	content = ansi.Truncate(content, width-4, "…")
-	line := panelBorder.Render("│") + "  " + content
-	line += strings.Repeat(" ", max(0, width-1-lipgloss.Width(line))) + panelBorder.Render("│")
+	line := styles.panelBorder.Render("│") + "  " + content
+	line += strings.Repeat(" ", max(0, width-1-lipgloss.Width(line))) + styles.panelBorder.Render("│")
 	return line
 }
 

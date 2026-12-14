@@ -36,7 +36,7 @@ type PanePreview struct {
 }
 type Client struct{}
 
-func (Client) ResizeFloatingPane() error {
+func (Client) ResizeFloatingPane(width, height string) error {
 	if os.Getenv("EZMUX_FLOATING") != "1" {
 		return nil
 	}
@@ -52,12 +52,12 @@ func (Client) ResizeFloatingPane() error {
 	if _, err := fmt.Sscanf(out, "%d %d %d %d %d %d", &paneWidth, &paneHeight, &paneLeft, &paneTop, &windowWidth, &windowHeight); err != nil {
 		return fmt.Errorf("unexpected floating pane dimensions: %q", out)
 	}
-	width, height := max(1, windowWidth*85/100-2), max(1, windowHeight*80/100-2)
-	left, top := (windowWidth-width)/2, (windowHeight-height)/2
-	if paneWidth == width && paneHeight == height && paneLeft == left && paneTop == top {
+	widthCells, heightCells := sizeInCells(width, windowWidth), sizeInCells(height, windowHeight)
+	left, top := (windowWidth-widthCells)/2, (windowHeight-heightCells)/2
+	if paneWidth == widthCells && paneHeight == heightCells && paneLeft == left && paneTop == top {
 		return nil
 	}
-	_, err = run("resize-pane", "-t", paneID, "-x", "85%", "-y", "80%", ";", "move-pane", "-s", paneID, "-P", "centre")
+	_, err = run("resize-pane", "-t", paneID, "-x", width, "-y", height, ";", "move-pane", "-s", paneID, "-P", "centre")
 	return err
 }
 
@@ -67,10 +67,17 @@ func (Client) Sessions() ([]Session, error) {
 		return nil, err
 	}
 	result := ParseSessions(out)
+	out, err = run("list-windows", "-a", "-F", strings.Join([]string{"#{window_id}", "#{session_id}", "#{window_index}", "#{window_name}", "#{window_active}", "#{pane_id}"}, fieldSeparator))
+	if err != nil {
+		return nil, err
+	}
+	sessionsByID := make(map[string]int, len(result))
 	for i := range result {
-		result[i].Windows, err = windows(result[i].ID)
-		if err != nil {
-			return nil, err
+		sessionsByID[result[i].ID] = i
+	}
+	for _, window := range ParseWindows(out) {
+		if i, ok := sessionsByID[window.SessionID]; ok {
+			result[i].Windows = append(result[i].Windows, window)
 		}
 	}
 	allPanes, err := panes()
@@ -87,6 +94,22 @@ func (Client) Sessions() ([]Session, error) {
 		}
 	}
 	return result, nil
+}
+
+func (Client) CurrentSelection() (string, string, error) {
+	paneID := os.Getenv("TMUX_PANE")
+	if paneID == "" {
+		return "", "", nil
+	}
+	out, err := run("display-message", "-p", "-t", paneID, "#{session_id} #{window_id}")
+	if err != nil {
+		return "", "", err
+	}
+	fields := strings.Fields(out)
+	if len(fields) != 2 {
+		return "", "", fmt.Errorf("unexpected current selection: %q", out)
+	}
+	return fields[0], fields[1], nil
 }
 
 func ParseSessions(output string) []Session {
@@ -131,6 +154,26 @@ func (Client) RenameSession(sessionID, name string) error {
 	return err
 }
 
+func (Client) NewSession(name string) (string, error) {
+	out, err := run("new-session", "-d", "-P", "-F", "#{session_id}", "-s", name)
+	return strings.TrimSpace(out), err
+}
+
+func (Client) NewWindow(sessionID, name string) (string, error) {
+	out, err := run("new-window", "-d", "-P", "-F", "#{window_id}", "-t", sessionID, "-n", name)
+	return strings.TrimSpace(out), err
+}
+
+func (Client) KillSession(sessionID string) error {
+	_, err := run("kill-session", "-t", sessionID)
+	return err
+}
+
+func (Client) UnlinkWindow(target string) error {
+	_, err := run("unlink-window", "-k", "-t", target)
+	return err
+}
+
 func (Client) MoveWindow(session Session, windows []Window, from, to int) error {
 	if from < 0 || from >= len(windows) || to < 0 || to >= len(windows) {
 		return fmt.Errorf("window move out of range: %d to %d", from, to)
@@ -159,13 +202,20 @@ func windowSwapSteps(windows []Window, from, to int) [][2]string {
 	return steps
 }
 
-func windows(sessionID string) ([]Window, error) {
-	format := strings.Join([]string{"#{window_id}", "#{session_id}", "#{window_index}", "#{window_name}", "#{window_active}", "#{pane_id}"}, fieldSeparator)
-	out, err := run("list-windows", "-t", sessionID, "-F", format)
-	if err != nil {
-		return nil, err
+func sizeInCells(value string, total int) int {
+	value = strings.TrimSpace(value)
+	if strings.HasSuffix(value, "%") {
+		percent, err := strconv.Atoi(strings.TrimSuffix(value, "%"))
+		if err != nil {
+			return 1
+		}
+		return max(1, total*percent/100-2)
 	}
-	return ParseWindows(out), nil
+	size, err := strconv.Atoi(value)
+	if err != nil {
+		return 1
+	}
+	return max(1, size-2)
 }
 
 func panes() ([]Pane, error) {

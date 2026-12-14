@@ -27,6 +27,63 @@ func TestNavigation(t *testing.T) {
 	}
 }
 
+func TestNavigationRemembersWindowPerSession(t *testing.T) {
+	m := Model{sessions: []tmux.Session{
+		{ID: "$1", Windows: []tmux.Window{{ID: "@1", Index: 0}, {ID: "@2", Index: 1}, {ID: "@3", Index: 2}}},
+		{ID: "$2", Windows: []tmux.Window{{ID: "@4", Index: 0}, {ID: "@5", Index: 1}}},
+	}}
+	updated, _ := m.Update(tea.KeyPressMsg{Text: "j", Code: 'j'})
+	m = updated.(Model)
+	updated, _ = m.Update(tea.KeyPressMsg{Text: "l", Code: 'l'})
+	m = updated.(Model)
+	if m.sessionCursor != 1 || m.windowCursor != 0 {
+		t.Fatalf("first visit should use first window: session=%d window=%d", m.sessionCursor, m.windowCursor)
+	}
+	updated, _ = m.Update(tea.KeyPressMsg{Text: "j", Code: 'j'})
+	m = updated.(Model)
+	updated, _ = m.Update(tea.KeyPressMsg{Text: "h", Code: 'h'})
+	m = updated.(Model)
+	if m.sessionCursor != 0 || m.windowCursor != 1 {
+		t.Fatalf("return did not restore first session window: session=%d window=%d", m.sessionCursor, m.windowCursor)
+	}
+	updated, _ = m.Update(tea.KeyPressMsg{Text: "l", Code: 'l'})
+	m = updated.(Model)
+	if m.sessionCursor != 1 || m.windowCursor != 1 {
+		t.Fatalf("return did not restore second session window: session=%d window=%d", m.sessionCursor, m.windowCursor)
+	}
+}
+
+func TestInitialLoadSelectsTmuxCurrentSessionAndWindow(t *testing.T) {
+	m := Model{sessionsRequest: 1}
+	updated, _ := m.Update(sessionsMsg{
+		requestID:        1,
+		currentSessionID: "$2",
+		currentWindowID:  "@3",
+		sessions: []tmux.Session{
+			{ID: "$1", Windows: []tmux.Window{{ID: "@1"}, {ID: "@2", Active: true}}},
+			{ID: "$2", Windows: []tmux.Window{{ID: "@3"}, {ID: "@4", Active: true}}},
+		},
+	})
+	m = updated.(Model)
+	if m.sessionCursor != 1 || m.windowCursor != 0 {
+		t.Fatalf("initial selection = session %d, window %d; want session 1, window 0", m.sessionCursor, m.windowCursor)
+	}
+	m = Model{sessionsRequest: 1}
+	updated, _ = m.Update(sessionsMsg{
+		requestID:        1,
+		currentSessionID: "$2",
+		currentWindowID:  "@missing",
+		sessions: []tmux.Session{
+			{ID: "$1", Windows: []tmux.Window{{ID: "@1"}}},
+			{ID: "$2", Windows: []tmux.Window{{ID: "@3"}, {ID: "@4", Active: true}}},
+		},
+	})
+	m = updated.(Model)
+	if m.windowCursor != 1 {
+		t.Fatalf("missing current window did not fall back to active window: %d", m.windowCursor)
+	}
+}
+
 func TestWindowResizeReflowsView(t *testing.T) {
 	m := Model{sessions: []tmux.Session{{Name: "work", Windows: []tmux.Window{{Index: 1, Name: "shell"}}}}}
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
@@ -56,6 +113,45 @@ func TestFloatingPaneResizeIsPolledWithoutWindowSizeEvent(t *testing.T) {
 	batch, ok := cmd().(tea.BatchMsg)
 	if !ok || len(batch) != 3 {
 		t.Fatalf("poll scheduled %d commands, want session load, floating-pane resize, and next poll", len(batch))
+	}
+}
+
+func TestOutdatedRefreshResultsAreIgnored(t *testing.T) {
+	m := Model{
+		sessionsRequest: 2,
+		sessions:        []tmux.Session{{ID: "$1", Name: "current"}},
+		previewRequest:  2,
+		preview:         []tmux.PanePreview{{Content: "current preview"}},
+	}
+	updated, _ := m.Update(sessionsMsg{requestID: 1, sessions: []tmux.Session{{ID: "$2", Name: "stale"}}})
+	m = updated.(Model)
+	updated, _ = m.Update(previewMsg{requestID: 1, panes: []tmux.PanePreview{{Content: "stale preview"}}})
+	m = updated.(Model)
+	if len(m.sessions) != 1 || m.sessions[0].Name != "current" || m.preview[0].Content != "current preview" {
+		t.Fatalf("stale refresh replaced current state: %#v", m)
+	}
+}
+
+func TestInitialLoadDoesNotRaceWithPollingAndSelectsInvokingWindow(t *testing.T) {
+	m := New()
+	updated, _ := m.Update(tickMsg{})
+	m = updated.(Model)
+	if m.sessionsRequest != 1 || !m.sessionsLoading {
+		t.Fatalf("poll started before initial load completed: request=%d loading=%v", m.sessionsRequest, m.sessionsLoading)
+	}
+
+	updated, _ = m.Update(sessionsMsg{
+		requestID:        m.sessionsRequest,
+		currentSessionID: "$2",
+		currentWindowID:  "@3",
+		sessions: []tmux.Session{
+			{ID: "$1", Windows: []tmux.Window{{ID: "@1", Active: true}}},
+			{ID: "$2", Windows: []tmux.Window{{ID: "@2"}, {ID: "@3"}}},
+		},
+	})
+	m = updated.(Model)
+	if m.sessionCursor != 1 || m.windowCursor != 1 || !m.initialized {
+		t.Fatalf("initial selection = session %d, window %d, initialized %v", m.sessionCursor, m.windowCursor, m.initialized)
 	}
 }
 
@@ -112,7 +208,7 @@ func TestMouseClickSelectsSessionAndSwitchesWindow(t *testing.T) {
 
 func TestRenameWindowEditsAndSchedulesSave(t *testing.T) {
 	m := Model{sessions: []tmux.Session{{ID: "$1", Windows: []tmux.Window{{ID: "@1", Name: "shell"}}}}}
-	updated, cmd := m.Update(tea.KeyPressMsg{Text: ",", Code: ','})
+	updated, cmd := m.Update(tea.KeyPressMsg{Text: "w", Code: 'w'})
 	m = updated.(Model)
 	if m.renameTarget != renameWindow || m.renameID != "@1" || m.renameValue != "" || cmd != nil {
 		t.Fatalf("rename window did not open with a blank name: %#v", m)
@@ -138,7 +234,7 @@ func TestRenameWindowEditsAndSchedulesSave(t *testing.T) {
 
 func TestRenameSessionAndEmptyNameValidation(t *testing.T) {
 	m := Model{sessions: []tmux.Session{{ID: "$1", Name: "work", Windows: []tmux.Window{{ID: "@1", Name: "shell"}}}}}
-	updated, _ := m.Update(tea.KeyPressMsg{Text: "$", Code: '$'})
+	updated, _ := m.Update(tea.KeyPressMsg{Text: "s", Code: 's'})
 	m = updated.(Model)
 	if m.renameTarget != renameSession || m.renameID != "$1" || m.renameValue != "" {
 		t.Fatalf("rename session did not open with a blank name: %#v", m)
@@ -152,6 +248,157 @@ func TestRenameSessionAndEmptyNameValidation(t *testing.T) {
 	m = updated.(Model)
 	if m.renameTarget != renameNone {
 		t.Fatalf("escape did not cancel rename: %#v", m)
+	}
+}
+
+func TestCreateSessionFlowSelectsNewSessionWithoutLeavingPopup(t *testing.T) {
+	m := Model{sessions: []tmux.Session{{ID: "$1", Name: "work", Windows: []tmux.Window{{ID: "@1"}}}}}
+	updated, _ := m.Update(tea.KeyPressMsg{Text: "c", Code: 'c'})
+	m = updated.(Model)
+	updated, _ = m.Update(tea.KeyPressMsg{Text: "s", Code: 's'})
+	m = updated.(Model)
+	if m.renameTarget != createSession {
+		t.Fatalf("create session editor target = %v", m.renameTarget)
+	}
+	updated, _ = m.Update(tea.KeyPressMsg{Text: "scratch"})
+	m = updated.(Model)
+	updated, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = updated.(Model)
+	if cmd == nil || m.renameTarget != createSession {
+		t.Fatal("enter did not schedule session creation")
+	}
+	updated, cmd = m.Update(createMsg{target: createSession, id: "$2"})
+	m = updated.(Model)
+	if cmd == nil || m.renameTarget != renameNone || m.createdID != "$2" {
+		t.Fatalf("successful create did not refresh: %#v", m)
+	}
+	updated, _ = m.Update(sessionsMsg{requestID: m.sessionsRequest, sessions: []tmux.Session{
+		{ID: "$1", Name: "work", Windows: []tmux.Window{{ID: "@1"}}},
+		{ID: "$2", Name: "scratch", Windows: []tmux.Window{{ID: "@2"}}},
+	}})
+	m = updated.(Model)
+	if m.sessionCursor != 1 || m.createdID != "" || m.renameTarget != renameNone {
+		t.Fatalf("new session was not selected in popup: %#v", m)
+	}
+}
+
+func TestCreateWindowFlowTargetsHighlightedSession(t *testing.T) {
+	m := Model{
+		sessionCursor: 1,
+		sessions: []tmux.Session{
+			{ID: "$1", Windows: []tmux.Window{{ID: "@1"}}},
+			{ID: "$2", Windows: []tmux.Window{{ID: "@2"}}},
+		},
+	}
+	updated, _ := m.Update(tea.KeyPressMsg{Text: "c", Code: 'c'})
+	m = updated.(Model)
+	updated, _ = m.Update(tea.KeyPressMsg{Text: "w", Code: 'w'})
+	m = updated.(Model)
+	if m.renameTarget != createWindow || m.renameID != "$2" {
+		t.Fatalf("create window did not target highlighted session: %#v", m)
+	}
+	updated, _ = m.Update(tea.KeyPressMsg{Text: "logs"})
+	m = updated.(Model)
+	updated, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = updated.(Model)
+	if cmd == nil {
+		t.Fatal("enter did not schedule window creation")
+	}
+	updated, cmd = m.Update(createMsg{target: createWindow, id: "@3"})
+	m = updated.(Model)
+	if cmd == nil || m.createdID != "@3" {
+		t.Fatalf("successful create did not refresh: %#v", m)
+	}
+	updated, _ = m.Update(sessionsMsg{requestID: m.sessionsRequest, sessions: []tmux.Session{
+		{ID: "$1", Windows: []tmux.Window{{ID: "@1"}}},
+		{ID: "$2", Windows: []tmux.Window{{ID: "@2"}, {ID: "@3"}}},
+	}})
+	m = updated.(Model)
+	if m.sessionCursor != 1 || m.windowCursor != 1 || m.createdID != "" {
+		t.Fatalf("new window was not selected in popup: session=%d window=%d", m.sessionCursor, m.windowCursor)
+	}
+}
+
+func TestCreateChoiceIgnoresUnrecognizedKey(t *testing.T) {
+	m := Model{createMode: true}
+	updated, cmd := m.Update(tea.KeyPressMsg{Text: "x", Code: 'x'})
+	m = updated.(Model)
+	if !m.createMode || m.renameTarget != renameNone || cmd != nil {
+		t.Fatalf("unrecognized key dismissed create choices: %#v", m)
+	}
+}
+
+func TestDeleteSessionRequiresConfirmation(t *testing.T) {
+	m := Model{sessions: []tmux.Session{{ID: "$1", Name: "work", Windows: []tmux.Window{{ID: "@1"}}}}}
+	updated, _ := m.Update(tea.KeyPressMsg{Text: "d", Code: 'd'})
+	m = updated.(Model)
+	updated, _ = m.Update(tea.KeyPressMsg{Text: "s", Code: 's'})
+	m = updated.(Model)
+	if m.deleteTarget != deleteSession || m.deleteID != "$1" {
+		t.Fatalf("delete session target = %#v", m)
+	}
+	updated, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = updated.(Model)
+	if cmd == nil || !m.deleteBusy {
+		t.Fatal("Enter did not schedule session deletion")
+	}
+	updated, cmd = m.Update(deleteMsg{})
+	m = updated.(Model)
+	if cmd == nil || m.deleteTarget != deleteNone || m.deleteBusy {
+		t.Fatalf("successful delete did not close confirmation and refresh: %#v", m)
+	}
+}
+
+func TestDeleteWindowTargetsSelectedSession(t *testing.T) {
+	m := Model{windowCursor: 1, sessions: []tmux.Session{{ID: "$1", Windows: []tmux.Window{{ID: "@1"}, {ID: "@2", Name: "logs"}}}}}
+	updated, _ := m.Update(tea.KeyPressMsg{Text: "d", Code: 'd'})
+	m = updated.(Model)
+	updated, _ = m.Update(tea.KeyPressMsg{Text: "w", Code: 'w'})
+	m = updated.(Model)
+	if m.deleteTarget != deleteWindow || m.deleteID != "$1:@2" || m.deleteLastWindow {
+		t.Fatalf("delete window target = %#v", m)
+	}
+	updated, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = updated.(Model)
+	if cmd == nil || !m.deleteBusy {
+		t.Fatal("Enter did not schedule window deletion")
+	}
+}
+
+func TestDeleteLastWindowNeedsStrongConfirmation(t *testing.T) {
+	m := Model{width: 100, height: 24, sessions: []tmux.Session{{ID: "$1", Name: "work", Windows: []tmux.Window{{ID: "@1", Name: "only"}}}}}
+	updated, _ := m.Update(tea.KeyPressMsg{Text: "d", Code: 'd'})
+	m = updated.(Model)
+	updated, _ = m.Update(tea.KeyPressMsg{Text: "w", Code: 'w'})
+	m = updated.(Model)
+	if m.deleteTarget != deleteWindow || m.deleteID != "$1:@1" || !m.deleteLastWindow || !strings.Contains(m.View().Content, "also ends the session") {
+		t.Fatalf("last-window warning is missing: %#v", m)
+	}
+	updated, cmd := m.Update(tea.KeyPressMsg{Text: "y", Code: 'y'})
+	m = updated.(Model)
+	if cmd != nil || m.deleteTarget != deleteWindow {
+		t.Fatal("non-Enter key unexpectedly deleted the last window")
+	}
+	updated, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = updated.(Model)
+	if cmd == nil || !m.deleteBusy {
+		t.Fatal("Enter did not schedule last-window deletion")
+	}
+	updated, cmd = m.Update(deleteMsg{})
+	m = updated.(Model)
+	if cmd == nil || m.deleteTarget != deleteNone {
+		t.Fatalf("successful delete did not refresh: %#v", m)
+	}
+}
+
+func TestDeleteConfirmationCanBeCancelledWithEscape(t *testing.T) {
+	m := Model{sessions: []tmux.Session{{ID: "$1", Name: "work", Windows: []tmux.Window{{ID: "@1", Name: "only"}}}}}
+	updated, _ := m.Update(tea.KeyPressMsg{Text: "d", Code: 'd'})
+	updated, _ = updated.(Model).Update(tea.KeyPressMsg{Text: "s", Code: 's'})
+	updated, cmd := updated.(Model).Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = updated.(Model)
+	if cmd != nil || m.deleteTarget != deleteNone || m.deleteMode {
+		t.Fatalf("escape did not cancel deletion: %#v", m)
 	}
 }
 
@@ -198,6 +445,31 @@ func TestKeyboardWindowMoveCanCancel(t *testing.T) {
 	m = updated.(Model)
 	if m.moveMode || m.moveAnimating || m.displayWindows()[0].Name != "one" {
 		t.Fatalf("cancel did not restore original window order: %#v", m)
+	}
+}
+
+func TestMoveResultExitsMoveMode(t *testing.T) {
+	m := Model{
+		moveMode: true, moveAnimating: true, moveFrom: 0, moveTo: 1, moveFrame: 1,
+		moveWindows: []tmux.Window{{ID: "@1"}, {ID: "@2"}},
+		sessions:    []tmux.Session{{ID: "$1", Windows: []tmux.Window{{ID: "@2"}, {ID: "@1"}}}},
+	}
+	updated, cmd := m.Update(moveResultMsg{})
+	m = updated.(Model)
+	if m.moveMode || m.moveAnimating || m.moveWindows != nil || m.windowCursor != 1 || cmd == nil {
+		t.Fatalf("move result did not finish move mode: %#v", m)
+	}
+}
+
+func TestMoveToCurrentPositionExitsMoveMode(t *testing.T) {
+	m := Model{
+		moveMode: true, moveFrom: 1, moveTo: 1,
+		moveWindows: []tmux.Window{{ID: "@1"}, {ID: "@2"}},
+	}
+	updated, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = updated.(Model)
+	if m.moveMode || m.moveAnimating || m.moveWindows != nil || cmd != nil {
+		t.Fatalf("no-op move did not exit move mode: %#v", m)
 	}
 }
 
