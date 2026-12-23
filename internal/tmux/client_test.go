@@ -27,10 +27,48 @@ func TestSizeInCells(t *testing.T) {
 	}
 }
 
-func TestResizeFloatingPaneTracksWindowResize(t *testing.T) {
+func TestTmuxSupportsFloatingPanes(t *testing.T) {
+	for _, test := range []struct {
+		version string
+		want    bool
+	}{
+		{"tmux 3.7", false},
+		{"tmux 3.8", true},
+		{"tmux 3.8a", true},
+		{"tmux 4.0", true},
+		{"tmux unknown", false},
+	} {
+		if got := tmuxSupportsFloatingPanes(test.version); got != test.want {
+			t.Errorf("tmuxSupportsFloatingPanes(%q) = %v, want %v", test.version, got, test.want)
+		}
+	}
+}
+
+func tmuxSupportsFloatingPanes(version string) bool {
+	var major, minor int
+	version = strings.TrimSpace(strings.TrimPrefix(version, "tmux "))
+	if _, err := fmt.Sscanf(version, "%d.%d", &major, &minor); err != nil {
+		return false
+	}
+	return major > 3 || major == 3 && minor >= 8
+}
+
+func requireFloatingPanes(t *testing.T) {
+	t.Helper()
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux is not installed")
 	}
+	version, err := exec.Command("tmux", "-V").CombinedOutput()
+	if err != nil {
+		t.Fatalf("tmux -V: %v: %s", err, version)
+	}
+	if !tmuxSupportsFloatingPanes(string(version)) {
+		t.Skipf("floating-pane integration requires tmux 3.8+, found %q", strings.TrimSpace(string(version)))
+	}
+}
+
+func TestResizeFloatingPaneTracksWindowResize(t *testing.T) {
+	requireFloatingPanes(t)
 
 	socket := filepath.Join(t.TempDir(), "tmux.sock")
 	runTmux := func(args ...string) string {
@@ -68,9 +106,7 @@ func TestResizeFloatingPaneTracksWindowResize(t *testing.T) {
 }
 
 func TestResizeFloatingPaneUsesConfiguredDimensions(t *testing.T) {
-	if _, err := exec.LookPath("tmux"); err != nil {
-		t.Skip("tmux is not installed")
-	}
+	requireFloatingPanes(t)
 
 	socket := filepath.Join(t.TempDir(), "tmux.sock")
 	runTmux := func(args ...string) string {
