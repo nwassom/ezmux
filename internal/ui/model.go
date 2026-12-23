@@ -55,6 +55,7 @@ type Model struct {
 	sessions                    []tmux.Session
 	sessionCursor, windowCursor int
 	sessionWindows              map[string]string
+	originWindowID              string
 	sessionsRequest             uint64
 	sessionsLoading             bool
 	previewRequest              uint64

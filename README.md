@@ -4,13 +4,15 @@ ezmux is a tmux navigator for macOS and Linux. It previews sessions and windows,
 
 ## Install with TPM
 
-Add ezmux to `~/.tmux.conf`:
+With TPM installed, add ezmux to `~/.tmux.conf`:
 
 ```tmux
+set -g @plugin 'tmux-plugins/tpm'
 set -g @plugin 'nwassom/ezmux'
+run '~/.tmux/plugins/tpm/tpm'
 ```
 
-Keep TPM's initialization line at the bottom of the config. Reload tmux, then press `prefix+I` to install ezmux. TPM loads the plugin script, which downloads and verifies the matching release binary. It supports Linux and macOS on `amd64` and `arm64`; `curl` or `wget` and `sha256sum` or `shasum` are required.
+Keep TPM's initialization line at the bottom of the config. Reload tmux, then press `prefix+I` to install ezmux. TPM executes the plugin's `ezmux.tmux` entry point, which downloads and verifies the matching release binary. It supports Linux and macOS on `amd64` and `arm64`; `curl` or `wget` and `sha256sum` or `shasum` are required.
 
 The default launch key is `prefix+w`, replacing tmux's built-in window chooser. Set `@ezmux-key` before TPM's initialization line to choose another key. The plugin checks for a newer release at most once every 24 hours when its script is loaded. It replaces the binary only after checksum verification; if the network is unavailable, the installed binary remains usable and the check retries the next day.
 
@@ -56,12 +58,21 @@ Deleting a session closes all its windows. Deleting its last window also ends th
 Requires Go 1.26 or newer. From the repository:
 
 ```sh
+mkdir -p bin
 go build -o bin/ezmux ./cmd/ezmux
-./bin/ezmux
+date +%s > bin/.ezmux-update-check
+bash "$PWD/ezmux.tmux"
 ```
 
-ezmux requires tmux 3.2 or newer. On tmux 3.8+, it opens as a floating pane; older supported versions use a popup.
+Then press `prefix+w` to open the local build. The timestamp prevents the launcher from replacing it with a release binary during its daily update check. ezmux requires tmux 3.2 or newer. On tmux 3.8+, it opens as a floating pane; older supported versions use a popup.
 
 ## Release
 
-Tag a version such as `v1.0.0`. GitHub Actions runs tests and `go vet` on Linux and macOS, then builds Linux/macOS binaries for amd64/arm64 with SHA-256 checksums and publishes a GitHub release.
+Push the changes to `main`, then publish a version tag:
+
+```sh
+git tag -a v1.0.0 -m "ezmux v1.0.0"
+git push origin v1.0.0
+```
+
+GitHub Actions runs tests and `go vet` on Linux and macOS, then builds Linux/macOS binaries for amd64/arm64 with SHA-256 checksums and publishes a GitHub release. TPM downloads the latest published release, so the release must exist before other users can install ezmux.

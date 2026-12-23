@@ -2,6 +2,7 @@
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+[[ -x "$repo/ezmux.tmux" ]] || { printf 'ezmux.tmux must be executable for TPM.\n' >&2; exit 1; }
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/mock" "$tmp/releases"
@@ -79,7 +80,7 @@ export MOCK_KEY=e MOCK_HINTS=off MOCK_BACKGROUND='#112233' MOCK_ACCENT='#445566'
 export MOCK_SELECTION_BG='#778899' MOCK_SELECTION_FG='#aabbcc' MOCK_WIDTH=90% MOCK_HEIGHT=60%
 
 rm -f "$new_plugin/bin/.ezmux-update-check"
-MOCK_TMUX_VERSION=3.8.0 bash "$new_plugin/ezmux.tmux"
+MOCK_TMUX_VERSION=3.8.0 "$new_plugin/ezmux.tmux"
 [[ "$(cat "$new_plugin/bin/ezmux")" == new-binary ]]
 grep -q '^ezmux_linux_amd64$' "$MOCK_DOWNLOAD_LOG"
 grep -q 'bind-key -T prefix e new-pane' "$MOCK_BIND_LOG"
@@ -87,19 +88,19 @@ grep -q -- '-x 90% -y 60%' "$MOCK_BIND_LOG"
 grep -q 'EZMUX_POPUP_WIDTH=90%' "$MOCK_BIND_LOG"
 
 calls="$(wc -l < "$MOCK_DOWNLOAD_LOG")"
-bash "$new_plugin/ezmux.tmux"
+"$new_plugin/ezmux.tmux"
 [[ "$(wc -l < "$MOCK_DOWNLOAD_LOG")" == "$calls" ]]
 
 old_tmux="$tmp/old-tmux"
 make_plugin "$old_tmux"
-MOCK_TMUX_VERSION=3.7.0 MOCK_WIDTH=90% MOCK_HEIGHT=60% bash "$old_tmux/ezmux.tmux"
+MOCK_TMUX_VERSION=3.7.0 MOCK_WIDTH=90% MOCK_HEIGHT=60% "$old_tmux/ezmux.tmux"
 grep -q 'bind-key -T prefix e display-popup' "$MOCK_BIND_LOG"
 grep -q -- '-w 90% -h 60%' "$MOCK_BIND_LOG"
 
 offline="$tmp/offline"
 make_plugin "$offline"
 rm -f "$offline/bin/.ezmux-update-check"
-MOCK_DOWNLOAD_FAIL=1 bash "$offline/ezmux.tmux" 2>"$tmp/offline.err"
+MOCK_DOWNLOAD_FAIL=1 "$offline/ezmux.tmux" 2>"$tmp/offline.err"
 [[ "$(cat "$offline/bin/ezmux")" == installed-binary ]]
 grep -q 'continuing with the installed binary' "$tmp/offline.err"
 grep -q 'bind-key -T prefix e new-pane' "$MOCK_BIND_LOG"
@@ -108,7 +109,7 @@ bad_checksum="$tmp/bad-checksum"
 make_plugin "$bad_checksum"
 rm -f "$bad_checksum/bin/.ezmux-update-check"
 printf '%064d  ezmux_linux_amd64\n' 0 > "$tmp/releases/checksums.txt"
-MOCK_DOWNLOAD_FAIL=0 bash "$bad_checksum/ezmux.tmux" 2>"$tmp/checksum.err"
+MOCK_DOWNLOAD_FAIL=0 "$bad_checksum/ezmux.tmux" 2>"$tmp/checksum.err"
 [[ "$(cat "$bad_checksum/bin/ezmux")" == installed-binary ]]
 grep -q 'checksum verification failed' "$tmp/checksum.err"
 

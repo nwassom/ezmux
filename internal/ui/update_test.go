@@ -155,6 +155,54 @@ func TestInitialLoadDoesNotRaceWithPollingAndSelectsInvokingWindow(t *testing.T)
 	}
 }
 
+func TestPreviewIsHiddenForTheWindowHostingThePopup(t *testing.T) {
+	m := Model{width: 80, height: 24, sessionsRequest: 1}
+	updated, _ := m.Update(sessionsMsg{
+		requestID:       1,
+		currentWindowID: "@host",
+		sessions: []tmux.Session{{
+			ID: "$1", Name: "work",
+			Windows: []tmux.Window{{ID: "@host", Name: "work", Active: true}, {ID: "@logs", Name: "logs"}},
+		}},
+	})
+	m = updated.(Model)
+	view := m.View().Content
+	if !strings.Contains(view, "PREVIEW — work") || !strings.Contains(view, "Current window · preview paused") ||
+		!strings.Contains(view, "╭") || !strings.Contains(view, "╰") || strings.Contains(view, "Pane 0 ·") {
+		t.Fatalf("host window does not use the fixed preview placeholder: %q", view)
+	}
+	if !strings.Contains(view, "NAVIGATE") || !strings.Contains(view, "ACTIONS") {
+		t.Fatalf("host preview placeholder hid the menu: %q", view)
+	}
+	updated, cmd := m.Update(tea.KeyPressMsg{Text: "j", Code: 'j'})
+	m = updated.(Model)
+	if cmd == nil || !strings.Contains(m.View().Content, "PREVIEW — logs") {
+		t.Fatal("selecting another window did not restore its preview")
+	}
+
+	m.windowCursor = 0
+	for _, test := range []struct {
+		name   string
+		apply  func(*Model)
+		expect string
+	}{
+		{"create choices", func(m *Model) { m.createMode = true }, "New window in work"},
+		{"delete choices", func(m *Model) { m.deleteMode = true }, "Delete session"},
+		{"delete warning", func(m *Model) {
+			m.deleteTarget, m.deleteName, m.deleteLastWindow = deleteWindow, "work", true
+		}, "confirming also ends the session"},
+		{"rename editor", func(m *Model) { m.renameTarget = createSession }, "New Name"},
+	} {
+		m.createMode, m.deleteMode = false, false
+		m.deleteTarget, m.deleteName, m.deleteLastWindow = deleteNone, "", false
+		m.renameTarget = renameNone
+		test.apply(&m)
+		if !strings.Contains(m.View().Content, test.expect) {
+			t.Errorf("%s panel was hidden on the host window: %q", test.name, m.View().Content)
+		}
+	}
+}
+
 func TestMouseHoverSelectsSessionAndWindowPreview(t *testing.T) {
 	m := Model{
 		width: 100, height: 20,
@@ -169,12 +217,12 @@ func TestMouseHoverSelectsSessionAndWindowPreview(t *testing.T) {
 		t.Fatalf("hover did not select session and refresh its preview: session=%d window=%d cmd=%v", m.sessionCursor, m.windowCursor, cmd)
 	}
 
-	updated, cmd = m.Update(tea.MouseMotionMsg{X: 50, Y: 4})
+	updated, cmd = m.Update(tea.MouseMotionMsg{X: 50, Y: 3})
 	m = updated.(Model)
 	if m.windowCursor != 1 || !m.windowScrollFrozen || cmd == nil {
 		t.Fatalf("hover did not select window and preview it: window=%d frozen=%v cmd=%v", m.windowCursor, m.windowScrollFrozen, cmd)
 	}
-	updated, cmd = m.Update(tea.MouseMotionMsg{X: 51, Y: 4})
+	updated, cmd = m.Update(tea.MouseMotionMsg{X: 51, Y: 3})
 	m = updated.(Model)
 	if m.windowCursor != 1 || cmd != nil {
 		t.Fatalf("hover moved the row under the pointer or refreshed redundantly: window=%d cmd=%v", m.windowCursor, cmd)
@@ -194,12 +242,12 @@ func TestMouseClickSelectsSessionAndSwitchesWindow(t *testing.T) {
 	if m.sessionCursor != 1 || cmd == nil {
 		t.Fatalf("click did not select session: cursor=%d cmd=%v", m.sessionCursor, cmd)
 	}
-	updated, cmd = m.Update(tea.MouseClickMsg{X: 50, Y: 4, Button: tea.MouseLeft})
+	updated, cmd = m.Update(tea.MouseClickMsg{X: 50, Y: 3, Button: tea.MouseLeft})
 	m = updated.(Model)
 	if m.windowCursor != 1 || !m.mouseDown || cmd == nil {
 		t.Fatalf("window press did not start click tracking: cursor=%d down=%v cmd=%v", m.windowCursor, m.mouseDown, cmd)
 	}
-	updated, cmd = m.Update(tea.MouseReleaseMsg{X: 50, Y: 4, Button: tea.MouseLeft})
+	updated, cmd = m.Update(tea.MouseReleaseMsg{X: 50, Y: 3, Button: tea.MouseLeft})
 	m = updated.(Model)
 	if m.mouseDown || cmd == nil {
 		t.Fatalf("window click release did not switch: down=%v cmd=%v", m.mouseDown, cmd)

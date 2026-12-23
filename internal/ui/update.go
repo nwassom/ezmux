@@ -356,7 +356,7 @@ func (m Model) handleMouseDown(mouse tea.Mouse) (tea.Model, tea.Cmd) {
 	}
 	if index := m.windowAt(mouse.Y); index >= 0 {
 		if !m.windowScrollFrozen {
-			start, _, _, _ := m.windowViewport()
+			start, _, _ := m.windowViewport()
 			m.windowScrollStart = start
 			m.windowScrollFrozen = true
 		}
@@ -415,7 +415,7 @@ func (m Model) handleMouse(mouse tea.Mouse) (tea.Model, tea.Cmd) {
 	}
 	if index := m.windowAt(mouse.Y); index >= 0 && index != m.windowCursor {
 		if !m.windowScrollFrozen {
-			start, _, _, _ := m.windowViewport()
+			start, _, _ := m.windowViewport()
 			m.windowScrollStart = start
 			m.windowScrollFrozen = true
 		}
@@ -466,6 +466,10 @@ func (m Model) refreshPreview() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.previewRequest++
+	if m.originWindowID != "" && window.ID == m.originWindowID {
+		m.preview, m.previewErr = nil, nil
+		return m, nil
+	}
 	requestID := m.previewRequest
 	return m, func() tea.Msg {
 		panes, err := m.client.Capture(window)
@@ -538,6 +542,7 @@ func (m *Model) rememberWindow() {
 
 func (m *Model) selectInitial(sessionID, windowID string) {
 	m.initialized = true
+	m.originWindowID = windowID
 	if sessionID != "" {
 		for i, session := range m.sessions {
 			if session.ID == sessionID {
